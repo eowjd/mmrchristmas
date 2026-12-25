@@ -223,11 +223,13 @@ btn.onclick=async()=>{
       canvas.width=video.videoWidth; canvas.height=video.videoHeight;
       preview();
     }
+    const test=document.createElement('canvas');
+    if(!test.getContext('webgl2') && !test.getContext('webgl')) throw new Error('이 브라우저에서 WebGL이 꺼져 있거나 지원되지 않아요');
     msg.textContent='2/3 얼굴 인식 도구를 받는 중…';
     const {FaceLandmarker, FilesetResolver}=await limit(import(VER+'/vision_bundle.mjs'),30,'도구 받기');
     const files=await limit(FilesetResolver.forVisionTasks(VER+'/wasm'),30,'도구 준비');
     msg.textContent='3/3 얼굴 인식 모델을 받는 중…';
-    const make=delegate=>FaceLandmarker.createFromOptions(files,{baseOptions:{modelAssetPath:MODEL,delegate},runningMode:'VIDEO',numFaces:1,
+    const make=delegate=>FaceLandmarker.createFromOptions(files,{canvas:document.createElement('canvas'),baseOptions:{modelAssetPath:MODEL,delegate},runningMode:'VIDEO',numFaces:1,
       minFaceDetectionConfidence:.3,minFacePresenceConfidence:.3,minTrackingConfidence:.3});
     try{ if(macSafari) throw new Error('맥 Safari는 CPU 사용'); landmarker=await limit(make('GPU'),45,'모델 받기'); engine='GPU'; }
     catch(e){ console.warn(e); landmarker=await limit(make('CPU'),45,'모델 받기'); engine='CPU'; }
