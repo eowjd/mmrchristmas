@@ -1,0 +1,312 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>벨벳 산타 모자 캠 3D</title>
+<style>
+  body{margin:0;min-height:100vh;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px;background:#123d2a;color:#eee5d1;font-family:system-ui,sans-serif}
+  canvas{max-width:calc(100vw - 24px);max-height:calc(100vh - 96px);border-radius:8px;background:#000}
+  button{border:0;border-radius:99px;padding:8px 20px;background:#7c111b;color:#f3e9da;font-size:15px;cursor:pointer}
+  button:disabled{opacity:.5}
+</style>
+</head>
+<body>
+<canvas id="c" width="1280" height="720"></canvas>
+<div id="msg">카메라를 켜 주세요</div>
+<small id="info"></small>
+<button id="btn">카메라 시작</button>
+<script type="module">
+window.dbg = (...args) => console.warn(...args);
+const VER = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14';
+const MODEL = 'https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task';
+const canvas = document.getElementById('c'), ctx = canvas.getContext('2d');
+const msg = document.getElementById('msg'), btn = document.getElementById('btn');
+const video = document.createElement('video');
+video.playsInline = true; video.muted = true; video.autoplay = true;
+video.style.cssText='position:fixed;left:0;top:0;width:2px;height:2px;opacity:.01;pointer-events:none';
+document.body.appendChild(video);
+const ua=navigator.userAgent;
+const macSafari=/Macintosh/.test(ua) && !/Chrome|Chromium|Edg|Firefox/.test(ua) && !navigator.maxTouchPoints;
+
+/* ---------- 3D 모자 (순수 WebGL) ---------- */
+const U = 400;
+const rand = (a,b) => a + Math.random()*(b-a);
+function offscreen(w,h){ const c=document.createElement('canvas'); c.width=w; c.height=h; return [c,c.getContext('2d')]; }
+const glc=document.createElement('canvas');
+const gl=glc.getContext('webgl',{alpha:true,antialias:true,premultipliedAlpha:true});
+function shader(type,src){ const o=gl.createShader(type); gl.shaderSource(o,src); gl.compileShader(o);
+  if(!gl.getShaderParameter(o,gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(o)); return o; }
+const prog=gl.createProgram();
+gl.attachShader(prog,shader(gl.VERTEX_SHADER,`
+attribute vec3 p,n; attribute float m;
+uniform mat4 M; uniform vec2 view;
+varying vec3 N,L; varying float K;
+void main(){
+  vec4 w=M*vec4(p,1.);
+  N=normalize(mat3(M)*n); L=p; K=m;
+  gl_Position=vec4(w.x/view.x, w.y/view.y, -w.z/3000., 1.);
+}`));
+gl.attachShader(prog,shader(gl.FRAGMENT_SHADER,`
+precision mediump float;
+varying vec3 N,L; varying float K;
+float h(vec3 q){ return fract(sin(dot(q,vec3(12.99,78.23,37.72)))*43758.55); }
+void main(){
+  vec3 n=normalize(N), light=normalize(vec3(-.45,.65,.62));
+  float d=dot(n,light), rim=pow(1.-abs(n.z),2.2), g=h(floor(L*150.));
+  vec3 c;
+  if(K<.5){                       // 벨벳: 어두운 바탕 + 비스듬한 면의 광택
+    c=vec3(.40,.025,.06)*(.38+.75*max(d,0.)) + vec3(.62,.13,.14)*rim*.75;
+    c+=vec3(.16,.03,.03)*pow(max(dot(n,normalize(light+vec3(0,0,1))),0.),9.);
+    c*=.92+.16*g;
+  } else {                        // 털: 부드럽게 감싸는 빛
+    float wrap=clamp(d*.5+.55,0.,1.);
+    c=mix(vec3(.66,.55,.43),vec3(.99,.95,.86),wrap)*(.93+.12*g);
+    c*= K>1.5 ? 1.08 : .97;       // 털끝은 조금 밝게
+  }
+  gl_FragColor=vec4(c,1.);
+}`));
+gl.linkProgram(prog); gl.useProgram(prog);
+const loc={p:gl.getAttribLocation(prog,'p'), n:gl.getAttribLocation(prog,'n'), m:gl.getAttribLocation(prog,'m'),
+  M:gl.getUniformLocation(prog,'M'), view:gl.getUniformLocation(prog,'view')};
+
+// 정점 하나 = 위치3, 법선3, 재질1
+const V=(a,b)=>[a[0]+b[0],a[1]+b[1],a[2]+b[2]], mul=(a,k)=>[a[0]*k,a[1]*k,a[2]*k];
+const sub=(a,b)=>[a[0]-b[0],a[1]-b[1],a[2]-b[2]], dot=(a,b)=>a[0]*b[0]+a[1]*b[1]+a[2]*b[2];
+const cross=(a,b)=>[a[1]*b[2]-a[2]*b[1], a[2]*b[0]-a[0]*b[2], a[0]*b[1]-a[1]*b[0]];
+const unit=a=>mul(a,1/(Math.hypot(...a)||1));
+function mesh(data){ const buf=gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER,buf);
+  gl.bufferData(gl.ARRAY_BUFFER,new Float32Array(data),gl.STATIC_DRAW); return {buf,count:data.length/7}; }
+function grid(out,nu,nv,f){ // f(u,v) -> {p,n}
+  const P=[]; for(let i=0;i<=nu;i++) for(let j=0;j<=nv;j++) P.push(f(i/nu,j/nv));
+  const push=q=>out.push(...q.p,...q.n,q.m);
+  for(let i=0;i<nu;i++) for(let j=0;j<nv;j++){ const a=i*(nv+1)+j, b=a+nv+1; [a,b,a+1,b,b+1,a+1].forEach(k=>push(P[k])); }
+}
+function strand(out,p,n,len){ // 털 한 가닥
+  const t=unit(cross(n,[rand(-1,1),rand(-1,1),rand(-1,1)])), s=cross(n,t);
+  const tip=V(p,V(mul(n,len),V(mul(t,rand(-.7,.7)*len),mul(s,rand(-.7,.7)*len))));
+  const w=.0055;
+  out.push(...V(p,mul(t,w)),...n,1, ...V(p,mul(t,-w)),...n,1, ...tip,...n,2);
+}
+function onBrim(a,b,r){ // 챙: 도넛 모양
+  const R=.53, ca=Math.cos(a), sa=Math.sin(a), n=[Math.cos(b)*ca, Math.sin(b), Math.cos(b)*sa];
+  return {p:[(R+r*Math.cos(b))*ca, .02+r*Math.sin(b)*1.15, (R+r*Math.cos(b))*sa*.92], n, m:1};
+}
+const fuzz=[]; // 챙
+grid(fuzz,56,14,(u,v)=>onBrim(u*Math.PI*2, v*Math.PI*2, .105+.007*Math.sin(u*190+v*31)*Math.sin(v*44)));
+for(let i=0;i<4200;i++){ const q=onBrim(rand(0,Math.PI*2),rand(0,Math.PI*2),.103); strand(fuzz,q.p,q.n,rand(.022,.048)); }
+const brim=mesh(fuzz);
+function ball(u,v,r){ const a=u*Math.PI*2, b=(v-.5)*Math.PI, n=[Math.cos(b)*Math.cos(a), Math.sin(b), Math.cos(b)*Math.sin(a)]; return {p:mul(n,r),n,m:1}; }
+const pf=[]; grid(pf,28,18,(u,v)=>ball(u,v,.135));
+for(let i=0;i<1500;i++){ const q=ball(Math.random(),Math.acos(rand(-1,1))/Math.PI,.132); strand(pf,q.p,q.n,rand(.028,.058)); }
+const pom=mesh(pf);
+const oc=[]; grid(oc,24,16,(u,v)=>{ const q=ball(u,v,1); return {p:[q.p[0]*.49, -.22+q.p[1]*.42, -.02+q.p[2]*.48], n:q.n, m:0}; });
+const headMask=mesh(oc);                         // 머리 뒤쪽을 가려 주는 투명한 공
+const sf=[]; grid(sf,8,6,(u,v)=>ball(u,v,1)); const snowBall=mesh(sf);
+const SNOW=Array.from({length:110},(_,i)=>{ const a=i*2.399;                        // 챙과 모자 윗면
+  if(i%3){ const q=onBrim(a, rand(1.0,1.9), .14); return [q.p, rand(.022,.042)]; }
+  const r=rand(0,.3); return [[Math.cos(a)*r, .50-r*r*.9, Math.sin(a)*r+.08], rand(.025,.05)]; });
+const tube={buf:gl.createBuffer(), count:0};
+
+/* ---------- 꼬리 물리 (3D) ---------- */
+const REST=[[0,.02,-.03],[0,.27,-.04],[.04,.48,-.05],[.19,.66,-.05],[.42,.72,-.04],[.61,.62,-.02],[.73,.43,.02],[.77,.22,.05]];
+const RAD=[.52,.45,.33,.22,.15,.11,.085,.06];
+let nodes=null;
+const toWorld=(p,h)=>V([h.x,h.y,h.z], mul(V(mul(h.r,p[0]),V(mul(h.u,p[1]),mul(h.f,p[2]))), h.s*U));
+const toLocal=(w,h)=>{ const d=mul(sub(w,[h.x,h.y,h.z]),1/(h.s*U)); return [dot(d,h.r),dot(d,h.u),dot(d,h.f)]; };
+function step(h){
+  const target=REST.map(p=>toWorld(p,h));
+  if(!nodes) nodes=target.map(p=>({p:[...p],v:[0,0,0]}));
+  const prev=nodes.map(n=>[...n.p]);
+  const g=1.1*h.s;                                // 기울였을 때만 아래로 처짐
+  const drop=[h.u[0]*g, (h.u[1]-1)*g, h.u[2]*g];
+  nodes.forEach((n,i)=>{
+    if(i<3){ n.p=[...target[i]]; n.v=[0,0,0]; return; }
+    const k=.17-.14*((i-2)/(nodes.length-3));
+    n.v=V(mul(V(n.v,mul(sub(target[i],n.p),k)),.9), drop);
+    n.p=V(n.p,n.v);
+  });
+  for(let it=0;it<6;it++) for(let i=3;i<nodes.length;i++){
+    const a=nodes[i-1].p, len=Math.hypot(...sub(target[i],target[i-1]));
+    nodes[i].p=V(a, mul(unit(sub(nodes[i].p,a)),len));
+  }
+  nodes.forEach((n,i)=>{ if(i>2) n.v=sub(n.p,prev[i]).map((x,j)=>x*.95+n.v[j]*.05); });
+}
+function buildTube(pts){
+  const P=[], R=[], N=6;
+  for(let i=0;i<pts.length-1;i++){
+    const a=pts[Math.max(i-1,0)], b=pts[i], c=pts[i+1], d=pts[Math.min(i+2,pts.length-1)];
+    for(let j=0;j<N;j++){ const t=j/N;
+      P.push([0,1,2].map(k=>.5*(2*b[k]+(c[k]-a[k])*t+(2*a[k]-5*b[k]+4*c[k]-d[k])*t*t+(3*b[k]-a[k]-3*c[k]+d[k])*t*t*t)));
+      R.push(RAD[i]+(RAD[i+1]-RAD[i])*t); }
+  }
+  P.push(pts[pts.length-1]); R.push(RAD[RAD.length-1]);
+  let side=[1,0,0]; const rings=[];
+  for(let i=0;i<P.length;i++){
+    const T=unit(sub(P[Math.min(i+1,P.length-1)],P[Math.max(i-1,0)]));
+    side=unit(sub(side,mul(T,dot(side,T))));
+    const up=cross(T,side), ring=[];
+    for(let j=0;j<=32;j++){ const a=j/32*Math.PI*2;
+      const wr=1+.055*Math.sin(a*3+i*.55)*Math.sin(i*.33+a)*Math.min(1,i/8);   // 천 주름
+      const dir=V(mul(side,Math.cos(a)),mul(up,Math.sin(a)));
+      ring.push(V(P[i],mul(dir,R[i]*wr*(i<6?1-.08*Math.abs(Math.sin(a)):1)))); }
+    rings.push(ring);
+  }
+  const data=[], L=rings.length-1;
+  grid(data,L,32,(u,v)=>{
+    const i=Math.round(u*L), j=Math.round(v*32);
+    const du=sub(rings[Math.min(i+1,L)][j], rings[Math.max(i-1,0)][j]);
+    const dv=sub(rings[i][(j+1)%32], rings[i][(j+31)%32]);
+    let n=unit(cross(dv,du)); if(dot(n,sub(rings[i][j],P[i]))<0) n=mul(n,-1);
+    return {p:rings[i][j], n, m:0};
+  });
+  gl.bindBuffer(gl.ARRAY_BUFFER,tube.buf); gl.bufferData(gl.ARRAY_BUFFER,new Float32Array(data),gl.DYNAMIC_DRAW);
+  tube.count=data.length/7;
+}
+function draw(o,M){
+  gl.bindBuffer(gl.ARRAY_BUFFER,o.buf);
+  [[loc.p,3,0],[loc.n,3,12],[loc.m,1,24]].forEach(([l,size,at])=>{ gl.enableVertexAttribArray(l); gl.vertexAttribPointer(l,size,gl.FLOAT,false,28,at); });
+  gl.uniformMatrix4fv(loc.M,false,M); gl.drawArrays(gl.TRIANGLES,0,o.count);
+}
+function drawHat(h){
+  const W=canvas.width, H=canvas.height;
+  if(glc.width!==W||glc.height!==H){ glc.width=W; glc.height=H; }
+  gl.viewport(0,0,W,H); gl.clearColor(0,0,0,0); gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT); gl.enable(gl.DEPTH_TEST);
+  gl.uniform2f(loc.view,W/2,H/2);
+  const k=h.s*U, sx=k*(1+sq*.6), sy=k*(1-sq);
+  const M=(at=[0,0,0],s=1,flat=1)=>{ const o=toWorld(at,h);                 // 머리 자세 + 위치
+    return new Float32Array([...mul(h.r,sx*s),0, ...mul(h.u,sy*s*flat),0, ...mul(h.f,sx*s),0, ...o,1]); };
+  const local=nodes.map(n=>toLocal(n.p,h));
+  buildTube(local);
+  gl.colorMask(false,false,false,false); draw(headMask,M()); gl.colorMask(true,true,true,true);
+  draw(tube,M()); draw(brim,M()); draw(pom,M(local[local.length-1]));
+  const count=Math.floor(SNOW.length*Math.min(1,capSnow*1.5));
+  for(let i=0;i<count;i++){ const [p,r]=SNOW[i]; draw(snowBall,M(p,r*(.7+capSnow*.8),.45)); }
+  ctx.drawImage(glc,0,0);
+}
+
+/* ---------- 눈: 머무르면 쌓이고, 떠나면 사라짐 ---------- */
+const [flake,fg]=offscreen(32,32);
+const fgr=fg.createRadialGradient(16,16,0,16,16,16);
+fgr.addColorStop(0,'rgba(255,252,244,1)'); fgr.addColorStop(.55,'rgba(255,250,240,.85)'); fgr.addColorStop(1,'rgba(255,250,240,0)');
+fg.fillStyle=fgr; fg.fillRect(0,0,32,32);
+const COLS=80, pile=new Array(COLS).fill(0);
+let flakes=[], stay=0, fade=1, capSnow=0, snowT=0;
+function snow(t,present){
+  const W=canvas.width, H=canvas.height, dt=Math.min((t-snowT)/1000||0,.05); snowT=t;
+  if(present){ stay+=dt; fade=1; }
+  else if(stay>0){ fade-=dt*1.6; if(fade<=0){ stay=0; fade=1; capSnow=0; flakes=[]; pile.fill(0); return; } }
+  if(stay<1.2) return;                                   // 잠깐 머문 뒤부터
+  capSnow=Math.min(1,(stay-1.2)/12);
+  if(present && flakes.length<260 && Math.random()<dt*60) flakes.push({x:rand(0,W),y:-10,r:rand(2.5,7),v:rand(60,140),p:rand(0,7)});
+  ctx.save(); ctx.globalAlpha=Math.max(0,fade);
+  const cw=W/(COLS-1), max=H*.16;
+  flakes=flakes.filter(f=>{
+    f.y+=f.v*dt; f.x+=Math.sin(t/700+f.p)*18*dt;
+    const i=Math.max(0,Math.min(COLS-1,Math.round(f.x/cw)));
+    if(f.y>=H-pile[i]){
+      for(let j=-3;j<=3;j++){ const k=i+j; if(k>=0&&k<COLS) pile[k]=Math.min(max,pile[k]+f.r*.3*(1-Math.abs(j)/4)); }
+      return false;
+    }
+    ctx.drawImage(flake,f.x-f.r,f.y-f.r,f.r*2,f.r*2); return true;
+  });
+  ctx.beginPath(); ctx.moveTo(0,H);
+  pile.forEach((v,i)=>ctx.lineTo(i*cw,H-v));
+  ctx.lineTo(W,H); ctx.closePath(); ctx.fillStyle='rgba(252,248,238,.96)'; ctx.fill();
+  ctx.restore();
+}
+
+/* ---------- 카메라 + 얼굴 인식 ---------- */
+let landmarker, head=null, lastSeen=0, lastT=0, acc=0, lastVideo=-1, face=null;
+function headFrom(lm){
+  const W=canvas.width, H=canvas.height;
+  const P=i=>[(.5-lm[i].x)*W, (.5-lm[i].y)*H, -(lm[i].z||0)*W];   // 거울 모드, 화면 가운데가 원점
+  const right=sub(P(234),P(454)), up0=sub(P(10),P(152));
+  const r=unit(right), u=unit(sub(up0,mul(r,dot(up0,r)))), f=cross(r,u);
+  const [x,y,z]=V(P(10),mul(u,Math.hypot(...right)*.02));
+  return {x,y,z,r,u,f,s:Math.hypot(...right)/U};
+}
+let toCPU=null, failed='', engine='', tries=0, found=0, sq=0, sqv=0, prevY=0;
+function frame(t){
+  requestAnimationFrame(frame);
+  const W=canvas.width, H=canvas.height;
+  ctx.setTransform(1,0,0,1,0,0);
+  ctx.save(); ctx.translate(W,0); ctx.scale(-1,1); ctx.drawImage(video,0,0,W,H); ctx.restore();
+  try{ hatFrame(t); failed=''; snow(t, !!head && t-lastSeen<=300); }
+  catch(e){
+    console.error(e);
+    failed=e.name+' '+e.message+' @ '+String(e.stack||'').split('\n')[0].slice(-60);
+    if(engine==='GPU' && toCPU){ const go=toCPU; toCPU=null; go().catch(console.warn); }
+  }
+  if(failed) msg.textContent='오류: '+failed;
+}
+function hatFrame(t){
+  if(video.currentTime!==lastVideo){
+    lastVideo=video.currentTime;
+    const lm=landmarker.detectForVideo(video,performance.now()).faceLandmarks[0];
+    tries++; if(lm) found++;
+    if(tries===90 && !found && toCPU) toCPU().catch(console.warn);
+    document.getElementById('info').textContent=`${engine} · 인식 시도 ${tries} · 성공 ${found}`;
+    face=lm?headFrom(lm):null;
+  }
+  if(face){
+    lastSeen=t;
+    if(!head){ head={...face}; prevY=face.y; sq=-.35; sqv=0; }   // 착! 하고 나타남
+    else {
+      const move=Math.hypot(face.x-head.x,face.y-head.y)/(face.s*U);
+      const k=Math.min(1,.45+move*6);
+      for(const p of ['x','y','z','s']) head[p]+=(face[p]-head[p])*k;
+      const mix=(a,b)=>a.map((v,i)=>v+(b[i]-v)*k);
+      head.r=unit(mix(head.r,face.r));
+      const u=mix(head.u,face.u); head.u=unit(sub(u,mul(head.r,dot(u,head.r))));
+      head.f=cross(head.r,head.u);
+    }
+  }
+  if(!head || t-lastSeen>300){ head=null; nodes=null; lastT=t; msg.textContent='얼굴을 화면에 보여 주세요'; return; }
+  msg.textContent='고개를 흔들어 보세요 🎄';
+  acc=Math.min(acc+t-lastT, 100); lastT=t;
+  while(acc>=1000/60){
+    sqv+=(prevY-head.y)/(head.s*U)*.35; prevY=head.y;
+    sqv+=-sq*.22; sqv*=.8; sq=Math.max(-.35,Math.min(.25,sq+sqv));
+    step(head); acc-=1000/60;
+  }
+  if(!nodes) step(head);
+  drawHat(head);
+}
+const limit=(p,sec,what)=>Promise.race([p,new Promise((_,no)=>setTimeout(()=>no(new Error(what+' 시간 초과 ('+sec+'초)')),sec*1000))]);
+function preview(){
+  if(landmarker) return;
+  requestAnimationFrame(preview);
+  const W=canvas.width,H=canvas.height;
+  ctx.save(); ctx.translate(W,0); ctx.scale(-1,1); ctx.drawImage(video,0,0,W,H); ctx.restore();
+}
+btn.onclick=async()=>{
+  btn.disabled=true;
+  try{
+    msg.textContent='1/3 카메라 권한을 허용해 주세요';
+    if(!video.srcObject){
+      video.srcObject=await limit(navigator.mediaDevices.getUserMedia({video:{width:{ideal:1280},height:{ideal:720}},audio:false}),30,'카메라 연결');
+      await video.play();
+      canvas.width=video.videoWidth; canvas.height=video.videoHeight;
+      preview();
+    }
+    const test=document.createElement('canvas');
+    if(!test.getContext('webgl2') && !test.getContext('webgl')) throw new Error('이 브라우저에서 WebGL이 꺼져 있거나 지원되지 않아요');
+    msg.textContent='2/3 얼굴 인식 도구를 받는 중…';
+    const {FaceLandmarker, FilesetResolver}=await limit(import(VER+'/vision_bundle.mjs'),30,'도구 받기');
+    const files=await limit(FilesetResolver.forVisionTasks(VER+'/wasm'),30,'도구 준비');
+    msg.textContent='3/3 얼굴 인식 모델을 받는 중…';
+    const make=delegate=>FaceLandmarker.createFromOptions(files,{canvas:document.createElement('canvas'),baseOptions:{modelAssetPath:MODEL,delegate},runningMode:'VIDEO',numFaces:1,
+      minFaceDetectionConfidence:.3,minFacePresenceConfidence:.3,minTrackingConfidence:.3});
+    try{ if(macSafari) throw new Error('맥 Safari는 CPU 사용'); landmarker=await limit(make('GPU'),45,'모델 받기'); engine='GPU'; }
+    catch(e){ console.warn(e); landmarker=await limit(make('CPU'),45,'모델 받기'); engine='CPU'; }
+    // GPU에서 한 번도 못 찾으면 CPU로 갈아탐
+    if(engine==='GPU') toCPU=()=>make('CPU').then(l=>{ landmarker=l; engine='CPU'; });
+    btn.hidden=true; lastT=performance.now(); requestAnimationFrame(frame);
+  }catch(e){
+    btn.disabled=false; btn.textContent='다시 시도'; msg.textContent='시작하지 못했어요: '+e.name+' '+e.message;
+  }
+};
+</script>
+</body>
+</html>
