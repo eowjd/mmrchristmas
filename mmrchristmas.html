@@ -14,6 +14,7 @@
 <body>
 <canvas id="c" width="1280" height="720"></canvas>
 <div id="msg">카메라를 켜 주세요</div>
+<small id="dbg"></small>
 <button id="btn">카메라 시작</button>
 <script type="module">
 const VER = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14';
@@ -98,8 +99,8 @@ function step(h){
   nodes.forEach((n,i)=>{
     if(i===0){ n.x=target[0].x; n.y=target[0].y; return; }
     const k=.16-.135*(i/(nodes.length-1));      // 끝으로 갈수록 말랑
-    n.vx=(n.vx+(target[i].x-n.x)*k)*.88;
-    n.vy=(n.vy+(target[i].y-n.y)*k)*.88 + .9*h.s;  // 중력
+    n.vx=(n.vx+(target[i].x-n.x)*k)*.92;
+    n.vy=(n.vy+(target[i].y-n.y)*k)*.92 + .9*h.s;  // 중력
     n.x+=n.vx; n.y+=n.vy;
   });
   for(let it=0;it<6;it++) for(let i=1;i<nodes.length;i++){ // 길이 유지
@@ -108,7 +109,7 @@ function step(h){
     const d=Math.hypot(b.x-a.x,b.y-a.y)||1, f=(d-len)/d;
     b.x-=(b.x-a.x)*f; b.y-=(b.y-a.y)*f;
   }
-  nodes.forEach((n,i)=>{ if(i){ n.vx=(n.x-prev[i].x)*.9+n.vx*.1; n.vy=(n.y-prev[i].y)*.9+n.vy*.1; } });
+  nodes.forEach((n,i)=>{ if(i){ n.vx=(n.x-prev[i].x)*.95+n.vx*.05; n.vy=(n.y-prev[i].y)*.95+n.vy*.05; } });
 }
 function spline(pts,n=8){
   const out=[];
@@ -127,7 +128,7 @@ function drawHat(h){
   // 꼬리 좌표를 머리 기준으로 되돌림
   const c=Math.cos(-h.a), s=Math.sin(-h.a);
   const local=nodes.map(n=>{ const x=n.x-h.x, y=n.y-h.y; return {x:(x*c-y*s)/h.s, y:(x*s+y*c)/h.s}; });
-  ctx.save(); ctx.translate(h.x,h.y); ctx.rotate(h.a); ctx.scale(h.s,h.s);
+  ctx.save(); ctx.translate(h.x,h.y); ctx.rotate(h.a); ctx.scale(h.s*(1+sq*.6),h.s*(1-sq));
 
   const crown=new Path2D();
   crown.moveTo(-U*.54,0);
@@ -161,8 +162,46 @@ function drawHat(h){
   ctx.restore();
 
   ctx.drawImage(bandImg, -bandImg.width/2, -(PAD+34-28+BH/2));
+  const n=Math.floor(CAP.length*Math.min(1,capSnow*1.5));
+  ctx.save(); ctx.globalAlpha=Math.max(0,fade);
+  for(let i=0;i<n;i++){ const [x,y,r]=CAP[(i*29)%CAP.length], R=r*U*(.5+capSnow*.7); ctx.drawImage(flake,x*U-R,y*U-R,R*2,R*1.6); }
+  ctx.restore();
   const tip=local[local.length-1];
   ctx.drawImage(pomImg, tip.x-pomImg.width/2, tip.y-pomImg.height/2+U*.06);
+  ctx.restore();
+}
+
+/* ---------- 눈: 머무르면 쌓이고, 떠나면 사라짐 ---------- */
+const [flake,fg]=offscreen(32,32);
+const fgr=fg.createRadialGradient(16,16,0,16,16,16);
+fgr.addColorStop(0,'rgba(255,252,244,1)'); fgr.addColorStop(.55,'rgba(255,250,240,.85)'); fgr.addColorStop(1,'rgba(255,250,240,0)');
+fg.fillStyle=fgr; fg.fillRect(0,0,32,32);
+const COLS=80, pile=new Array(COLS).fill(0);
+let flakes=[], stay=0, fade=1, capSnow=0, snowT=0;
+// 모자 위 눈 위치 (머리 기준)
+const CAP=Array.from({length:46},(_,i)=>{ const x=-.34+i/45*.66; return [x+rand(-.02,.02), -.58+Math.pow(x/.46,2)*.3+rand(-.01,.03), rand(.022,.05)]; })
+  .concat(Array.from({length:30},(_,i)=>{ const x=-.52+i/29*1.04; return [x, -.19+Math.pow(x,2)*.22+rand(-.015,.015), rand(.018,.034)]; }));
+function snow(t,present){
+  const W=canvas.width, H=canvas.height, dt=Math.min((t-snowT)/1000||0,.05); snowT=t;
+  if(present){ stay+=dt; fade=1; }
+  else if(stay>0){ fade-=dt*1.6; if(fade<=0){ stay=0; fade=1; capSnow=0; flakes=[]; pile.fill(0); return; } }
+  if(stay<1.2) return;                                   // 잠깐 머문 뒤부터
+  capSnow=Math.min(1,(stay-1.2)/12);
+  if(present && flakes.length<260 && Math.random()<dt*60) flakes.push({x:rand(0,W),y:-10,r:rand(2.5,7),v:rand(60,140),p:rand(0,7)});
+  ctx.save(); ctx.globalAlpha=Math.max(0,fade);
+  const cw=W/(COLS-1), max=H*.16;
+  flakes=flakes.filter(f=>{
+    f.y+=f.v*dt; f.x+=Math.sin(t/700+f.p)*18*dt;
+    const i=Math.max(0,Math.min(COLS-1,Math.round(f.x/cw)));
+    if(f.y>=H-pile[i]){
+      for(let j=-3;j<=3;j++){ const k=i+j; if(k>=0&&k<COLS) pile[k]=Math.min(max,pile[k]+f.r*.3*(1-Math.abs(j)/4)); }
+      return false;
+    }
+    ctx.drawImage(flake,f.x-f.r,f.y-f.r,f.r*2,f.r*2); return true;
+  });
+  ctx.beginPath(); ctx.moveTo(0,H);
+  pile.forEach((v,i)=>ctx.lineTo(i*cw,H-v));
+  ctx.lineTo(W,H); ctx.closePath(); ctx.fillStyle='rgba(252,248,238,.96)'; ctx.fill();
   ctx.restore();
 }
 
@@ -177,32 +216,43 @@ function headFrom(lm){
   const ux=top.x-chin.x, uy=top.y-chin.y, d=Math.hypot(ux,uy)||1;
   return {x:top.x+ux/d*w*.04, y:top.y+uy/d*w*.04, a, s:w/U};
 }
-let failed='';
+let toCPU=null, failed='', engine='', tries=0, found=0, sq=0, sqv=0, prevY=0;
 function frame(t){
   requestAnimationFrame(frame);
   const W=canvas.width, H=canvas.height;
   ctx.setTransform(1,0,0,1,0,0);
   ctx.save(); ctx.translate(W,0); ctx.scale(-1,1); ctx.drawImage(video,0,0,W,H); ctx.restore();
-  try{ hatFrame(t); }
+  try{ hatFrame(t); failed=''; snow(t, !!head && t-lastSeen<=300); }
   catch(e){ failed=e.name+' '+e.message; console.error(e); }
   if(failed) msg.textContent='오류: '+failed;
 }
 function hatFrame(t){
   if(video.currentTime!==lastVideo){
     lastVideo=video.currentTime;
-    const lm=landmarker.detectForVideo(video,t).faceLandmarks[0];
+    const lm=landmarker.detectForVideo(video,performance.now()).faceLandmarks[0];
+    tries++; if(lm) found++;
+    if(tries===90 && !found && toCPU) toCPU().catch(console.warn);
+    document.getElementById('dbg').textContent=`${engine} · 인식 시도 ${tries} · 성공 ${found}`;
     face=lm?headFrom(lm):null;
   }
   if(face){
     lastSeen=t;
-    if(!head) head={...face};
-    else { for(const k of ['x','y','s']) head[k]+=(face[k]-head[k])*.55;
-           head.a+=(face.a-head.a)*.55; }
+    if(!head){ head={...face}; prevY=face.y; sq=-.35; sqv=0; }   // 착! 하고 나타남
+    else {
+      const move=Math.hypot(face.x-head.x,face.y-head.y)/(face.s*U);
+      const k=Math.min(1,.45+move*6);
+      for(const p of ['x','y','s']) head[p]+=(face[p]-head[p])*k;
+      head.a+=(face.a-head.a)*k;
+    }
   }
-  if(t-lastSeen>300){ head=null; nodes=null; lastT=t; msg.textContent='얼굴을 화면에 보여 주세요'; return; }
+  if(!head || t-lastSeen>300){ head=null; nodes=null; lastT=t; msg.textContent='얼굴을 화면에 보여 주세요'; return; }
   msg.textContent='고개를 흔들어 보세요 🎄';
   acc=Math.min(acc+t-lastT, 100); lastT=t;
-  while(acc>=1000/60){ step(head); acc-=1000/60; }
+  while(acc>=1000/60){
+    sqv+=(head.y-prevY)/(head.s*U)*.35; prevY=head.y;
+    sqv+=-sq*.22; sqv*=.8; sq=Math.max(-.35,Math.min(.25,sq+sqv));
+    step(head); acc-=1000/60;
+  }
   if(!nodes) step(head);
   drawHat(head);
 }
@@ -227,7 +277,12 @@ btn.onclick=async()=>{
     const {FaceLandmarker, FilesetResolver}=await limit(import(VER+'/vision_bundle.mjs'),30,'도구 받기');
     const files=await limit(FilesetResolver.forVisionTasks(VER+'/wasm'),30,'도구 준비');
     msg.textContent='3/3 얼굴 인식 모델을 받는 중…';
-    landmarker=await limit(FaceLandmarker.createFromOptions(files,{baseOptions:{modelAssetPath:MODEL},runningMode:'VIDEO',numFaces:1}),60,'모델 받기');
+    const make=delegate=>FaceLandmarker.createFromOptions(files,{baseOptions:{modelAssetPath:MODEL,delegate},runningMode:'VIDEO',numFaces:1,
+      minFaceDetectionConfidence:.3,minFacePresenceConfidence:.3,minTrackingConfidence:.3});
+    try{ landmarker=await limit(make('GPU'),45,'모델 받기'); engine='GPU'; }
+    catch(e){ console.warn(e); landmarker=await limit(make('CPU'),45,'모델 받기'); engine='CPU'; }
+    // GPU에서 한 번도 못 찾으면 CPU로 갈아탐
+    if(engine==='GPU') toCPU=()=>make('CPU').then(l=>{ landmarker=l; engine='CPU'; });
     btn.hidden=true; lastT=performance.now(); requestAnimationFrame(frame);
   }catch(e){
     btn.disabled=false; btn.textContent='다시 시도'; msg.textContent='시작하지 못했어요: '+e.name+' '+e.message;
