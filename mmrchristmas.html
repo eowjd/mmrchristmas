@@ -16,6 +16,7 @@
 <div id="msg">카메라를 켜 주세요</div>
 <small id="info"></small>
 <button id="btn">카메라 시작</button>
+<button id="shot" hidden>📸 사진 찍기 (3초)</button>
 <script type="module">
 window.dbg = (...args) => console.warn(...args);
 const VER = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14';
@@ -105,7 +106,7 @@ function drawHat(h){
     v.X=(v.p[0]+(o[0]+(q[0]-o[0])*v.u)*v.w)*U;
     v.Y=(v.p[1]+(o[1]+(q[1]-o[1])*v.u)*v.w)*U;
   }
-  ctx.save(); ctx.translate(h.x,h.y); ctx.rotate(h.a); ctx.scale(h.s*(1+sq*.6),h.s*(1-sq));
+  ctx.save(); ctx.translate(h.x,h.y); ctx.rotate(h.a); ctx.scale(h.s*.9*(1+sq*.6),h.s*.9*(1-sq));
   for(let j=0;j<G;j++) for(let i=0;i<G;i++){
     const p=mesh[j*(G+1)+i], q=mesh[j*(G+1)+i+1], r=mesh[(j+1)*(G+1)+i], t=mesh[(j+1)*(G+1)+i+1];
     tri(p,q,r); tri(q,t,r);
@@ -162,13 +163,14 @@ function headFrom(lm){
   const ux=top.x-chin.x, uy=top.y-chin.y, d=Math.hypot(ux,uy)||1;
   return {x:top.x+ux/d*w*.04, y:top.y+uy/d*w*.04, a, s:w/U};
 }
+const MAX=4; let people=[];   // 동시에 최대 4명
 let toCPU=null, failed='', engine='', tries=0, found=0, sq=0, sqv=0, prevY=0;
 function frame(t){
   requestAnimationFrame(frame);
   const W=canvas.width, H=canvas.height;
   ctx.setTransform(1,0,0,1,0,0);
   ctx.save(); ctx.translate(W,0); ctx.scale(-1,1); ctx.drawImage(video,0,0,W,H); ctx.restore();
-  try{ hatFrame(t); failed=''; snow(t, !!head && t-lastSeen<=300); }
+  try{ hatFrame(t); failed=''; snow(t, people.length>0); }
   catch(e){
     console.error(e);
     failed=e.name+' '+e.message+' @ '+String(e.stack||'').split('\n')[0].slice(-60);
@@ -179,32 +181,37 @@ function frame(t){
 function hatFrame(t){
   if(video.currentTime!==lastVideo){
     lastVideo=video.currentTime;
-    const lm=landmarker.detectForVideo(video,performance.now()).faceLandmarks[0];
-    tries++; if(lm) found++;
+    const faces=landmarker.detectForVideo(video,performance.now()).faceLandmarks.map(headFrom);
+    tries++; if(faces.length) found++;
     if(tries===90 && !found && toCPU) toCPU().catch(console.warn);
-    document.getElementById('info').textContent=`${engine} · 인식 시도 ${tries} · 성공 ${found}`;
-    face=lm?headFrom(lm):null;
+    document.getElementById('info').textContent=`${engine} · 인식 시도 ${tries} · 지금 ${faces.length}명`;
+    // 가장 가까운 사람끼리 짝지어, 모자와 꼬리가 서로 섞이지 않게
+    const pairs=[];
+    faces.forEach((f,i)=>people.forEach((p,j)=>{ const d=Math.hypot(f.x-p.head.x,f.y-p.head.y)/(p.head.s*U); if(d<1.5) pairs.push([d,i,j]); }));
+    const usedF=new Set(), usedP=new Set();
+    pairs.sort((a,b)=>a[0]-b[0]).forEach(([,i,j])=>{ if(!usedF.has(i)&&!usedP.has(j)){ usedF.add(i); usedP.add(j); people[j].face=faces[i]; people[j].lastSeen=t; } });
+    faces.forEach((f,i)=>{ if(!usedF.has(i) && people.length<MAX)
+      people.push({head:{...f}, face:f, lastSeen:t, nodes:null, sq:-.35, sqv:0, prevY:f.y}); });
   }
-  if(face){
-    lastSeen=t;
-    if(!head){ head={...face}; prevY=face.y; sq=-.35; sqv=0; }   // 착! 하고 나타남
-    else {
-      const move=Math.hypot(face.x-head.x,face.y-head.y)/(face.s*U);
-      const k=Math.min(1,.45+move*6);
-      for(const p of ['x','y','s']) head[p]+=(face[p]-head[p])*k;
-      head.a+=(face.a-head.a)*k;
-    }
-  }
-  if(!head || t-lastSeen>300){ head=null; nodes=null; lastT=t; msg.textContent='얼굴을 화면에 보여 주세요'; return; }
+  people=people.filter(p=>t-p.lastSeen<=300);
+  if(!people.length){ lastT=t; msg.textContent='얼굴을 화면에 보여 주세요'; return; }
   msg.textContent='고개를 흔들어 보세요 🎄';
   acc=Math.min(acc+t-lastT, 100); lastT=t;
-  while(acc>=1000/60){
-    sqv+=(head.y-prevY)/(head.s*U)*.35; prevY=head.y;
-    sqv+=-sq*.22; sqv*=.8; sq=Math.max(-.35,Math.min(.25,sq+sqv));
-    step(head); acc-=1000/60;
+  let steps=0; while(acc>=1000/60){ steps++; acc-=1000/60; }
+  for(const p of people){
+    const head=p.head, face=p.face;
+    const move=Math.hypot(face.x-head.x,face.y-head.y)/(face.s*U), k=Math.min(1,.45+move*6);
+    for(const q of ['x','y','s']) head[q]+=(face[q]-head[q])*k;
+    head.a+=(face.a-head.a)*k;
+    nodes=p.nodes; sq=p.sq;                       // 사람마다 따로 흔들림
+    for(let n=0;n<steps || !nodes;n++){
+      p.sqv+=(head.y-p.prevY)/(head.s*U)*.35; p.prevY=head.y;
+      p.sqv+=-sq*.22; p.sqv*=.8; sq=Math.max(-.35,Math.min(.25,sq+p.sqv));
+      step(head);
+    }
+    p.nodes=nodes; p.sq=sq;
+    drawHat(head);
   }
-  if(!nodes) step(head);
-  drawHat(head);
 }
 const limit=(p,sec,what)=>Promise.race([p,new Promise((_,no)=>setTimeout(()=>no(new Error(what+' 시간 초과 ('+sec+'초)')),sec*1000))]);
 function preview(){
@@ -213,6 +220,25 @@ function preview(){
   const W=canvas.width,H=canvas.height;
   ctx.save(); ctx.translate(W,0); ctx.scale(-1,1); ctx.drawImage(video,0,0,W,H); ctx.restore();
 }
+const shot=document.getElementById('shot');
+const wait=ms=>new Promise(r=>setTimeout(r,ms));
+shot.onclick=async()=>{
+  shot.disabled=true;
+  for(const n of [3,2,1]){ shot.textContent=n; await wait(1000); }
+  // 화면의 초록 테두리까지 함께 저장
+  const b=Math.round(canvas.width*.012);
+  const [out,o]=offscreen(canvas.width+b*2,canvas.height+b*2);
+  o.fillStyle='#123d2a'; o.fillRect(0,0,out.width,out.height); o.drawImage(canvas,b,b);
+  out.toBlob(async blob=>{
+    const file=new File([blob],'mmrchristmas-'+Date.now()+'.png',{type:'image/png'});
+    const phone=navigator.maxTouchPoints>1 && navigator.canShare && navigator.canShare({files:[file]});
+    const save=()=>{ const a=document.createElement('a'); a.href=URL.createObjectURL(file); a.download=file.name;
+      document.body.appendChild(a); a.click(); a.remove(); };
+    if(phone) await navigator.share({files:[file]}).catch(e=>{ if(e.name!=='AbortError') save(); });
+    else save();
+  },'image/png');
+  shot.disabled=false; shot.textContent='📸 사진 찍기 (3초)';
+};
 btn.onclick=async()=>{
   btn.disabled=true;
   try{
@@ -229,13 +255,13 @@ btn.onclick=async()=>{
     const {FaceLandmarker, FilesetResolver}=await limit(import(VER+'/vision_bundle.mjs'),30,'도구 받기');
     const files=await limit(FilesetResolver.forVisionTasks(VER+'/wasm'),30,'도구 준비');
     msg.textContent='3/3 얼굴 인식 모델을 받는 중…';
-    const make=delegate=>FaceLandmarker.createFromOptions(files,{canvas:document.createElement('canvas'),baseOptions:{modelAssetPath:MODEL,delegate},runningMode:'VIDEO',numFaces:1,
+    const make=delegate=>FaceLandmarker.createFromOptions(files,{canvas:document.createElement('canvas'),baseOptions:{modelAssetPath:MODEL,delegate},runningMode:'VIDEO',numFaces:MAX,
       minFaceDetectionConfidence:.3,minFacePresenceConfidence:.3,minTrackingConfidence:.3});
     try{ if(macSafari) throw new Error('맥 Safari는 CPU 사용'); landmarker=await limit(make('GPU'),45,'모델 받기'); engine='GPU'; }
     catch(e){ console.warn(e); landmarker=await limit(make('CPU'),45,'모델 받기'); engine='CPU'; }
     // GPU에서 한 번도 못 찾으면 CPU로 갈아탐
     if(engine==='GPU') toCPU=()=>make('CPU').then(l=>{ landmarker=l; engine='CPU'; });
-    btn.hidden=true; lastT=performance.now(); requestAnimationFrame(frame);
+    btn.hidden=true; document.getElementById('shot').hidden=false; lastT=performance.now(); requestAnimationFrame(frame);
   }catch(e){
     btn.disabled=false; btn.textContent='다시 시도'; msg.textContent='시작하지 못했어요: '+e.name+' '+e.message;
   }
