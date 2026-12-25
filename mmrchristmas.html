@@ -23,7 +23,11 @@ const MODEL = 'https://storage.googleapis.com/mediapipe-models/face_landmarker/f
 const canvas = document.getElementById('c'), ctx = canvas.getContext('2d');
 const msg = document.getElementById('msg'), btn = document.getElementById('btn');
 const video = document.createElement('video');
-video.playsInline = true; video.muted = true;
+video.playsInline = true; video.muted = true; video.autoplay = true;
+video.style.cssText='position:fixed;left:0;top:0;width:2px;height:2px;opacity:.01;pointer-events:none';
+document.body.appendChild(video);
+const ua=navigator.userAgent;
+const macSafari=/Macintosh/.test(ua) && !/Chrome|Chromium|Edg|Firefox/.test(ua) && !navigator.maxTouchPoints;
 
 /* ---------- 모자 사진 ---------- */
 const U = 400; // 모자를 그릴 때 기준이 되는 얼굴 너비
@@ -165,7 +169,11 @@ function frame(t){
   ctx.setTransform(1,0,0,1,0,0);
   ctx.save(); ctx.translate(W,0); ctx.scale(-1,1); ctx.drawImage(video,0,0,W,H); ctx.restore();
   try{ hatFrame(t); failed=''; snow(t, !!head && t-lastSeen<=300); }
-  catch(e){ failed=e.name+' '+e.message; console.error(e); }
+  catch(e){
+    console.error(e);
+    failed=e.name+' '+e.message+' @ '+String(e.stack||'').split('\n')[0].slice(-60);
+    if(engine==='GPU' && toCPU){ const go=toCPU; toCPU=null; go().catch(console.warn); }
+  }
   if(failed) msg.textContent='오류: '+failed;
 }
 function hatFrame(t){
@@ -221,7 +229,7 @@ btn.onclick=async()=>{
     msg.textContent='3/3 얼굴 인식 모델을 받는 중…';
     const make=delegate=>FaceLandmarker.createFromOptions(files,{baseOptions:{modelAssetPath:MODEL,delegate},runningMode:'VIDEO',numFaces:1,
       minFaceDetectionConfidence:.3,minFacePresenceConfidence:.3,minTrackingConfidence:.3});
-    try{ landmarker=await limit(make('GPU'),45,'모델 받기'); engine='GPU'; }
+    try{ if(macSafari) throw new Error('맥 Safari는 CPU 사용'); landmarker=await limit(make('GPU'),45,'모델 받기'); engine='GPU'; }
     catch(e){ console.warn(e); landmarker=await limit(make('CPU'),45,'모델 받기'); engine='CPU'; }
     // GPU에서 한 번도 못 찾으면 CPU로 갈아탐
     if(engine==='GPU') toCPU=()=>make('CPU').then(l=>{ landmarker=l; engine='CPU'; });
