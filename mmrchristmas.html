@@ -5,9 +5,9 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>벨벳 산타 모자 캠</title>
 <style>
-  body{margin:0;min-height:100vh;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;background:#1d1112;color:#eadfce;font-family:system-ui,sans-serif}
-  canvas{max-width:96vw;max-height:80vh;border-radius:16px;background:#000}
-  button{border:0;border-radius:99px;padding:10px 22px;background:#7c111b;color:#f3e9da;font-size:15px;cursor:pointer}
+  body{margin:0;min-height:100vh;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px;background:#eee5d1;color:#4a2c28;font-family:system-ui,sans-serif}
+  canvas{max-width:calc(100vw - 24px);max-height:calc(100vh - 96px);border-radius:8px;background:#000}
+  button{border:0;border-radius:99px;padding:8px 20px;background:#7c111b;color:#f3e9da;font-size:15px;cursor:pointer}
   button:disabled{opacity:.5}
 </style>
 </head>
@@ -128,7 +128,6 @@ function drawHat(h){
   const c=Math.cos(-h.a), s=Math.sin(-h.a);
   const local=nodes.map(n=>{ const x=n.x-h.x, y=n.y-h.y; return {x:(x*c-y*s)/h.s, y:(x*s+y*c)/h.s}; });
   ctx.save(); ctx.translate(h.x,h.y); ctx.rotate(h.a); ctx.scale(h.s,h.s);
-  ctx.shadowColor='rgba(0,0,0,.35)'; ctx.shadowBlur=18;
 
   const crown=new Path2D();
   crown.moveTo(-U*.54,0);
@@ -136,7 +135,6 @@ function drawHat(h){
   crown.bezierCurveTo(U*.30,-U*.64, U*.47,-U*.38, U*.55,0);
   crown.quadraticCurveTo(0,-U*.14,-U*.54,0);
   velvet(crown);
-  ctx.shadowColor='transparent';
 
   const line=spline(local), L=[], R=[];
   line.forEach((p,i)=>{
@@ -151,17 +149,17 @@ function drawHat(h){
   velvet(tail);
 
   // 벨벳 주름 광택
-  ctx.save(); ctx.lineCap='round'; ctx.filter='blur(9px)';
-  const fold=(color,w,pts)=>{ ctx.strokeStyle=color; ctx.lineWidth=w; ctx.beginPath();
-    ctx.moveTo(pts[0]*U,pts[1]*U); ctx.quadraticCurveTo(pts[2]*U,pts[3]*U,pts[4]*U,pts[5]*U); ctx.stroke(); };
+  ctx.save(); ctx.lineCap='round';
+  const soft=(w,draw)=>{ for(const m of [1.5,1.1,.7,.35]){ ctx.lineWidth=w*m; ctx.beginPath(); draw(); ctx.stroke(); } };
+  const fold=(color,w,pts)=>{ ctx.strokeStyle=color.replace(/[\d.]+\)$/,v=>parseFloat(v)*.34+')');
+    soft(w,()=>{ ctx.moveTo(pts[0]*U,pts[1]*U); ctx.quadraticCurveTo(pts[2]*U,pts[3]*U,pts[4]*U,pts[5]*U); }); };
   fold('rgba(226,98,92,.38)',22,[-.36,-.18,-.24,-.50,.06,-.55]);
   fold('rgba(30,0,4,.45)',26,[-.16,-.13,.06,-.40,.34,-.42]);
   fold('rgba(226,98,92,.28)',14,[-.06,-.17,.12,-.33,.36,-.28]);
-  ctx.strokeStyle='rgba(232,110,100,.3)'; ctx.lineWidth=16; ctx.beginPath();
-  line.slice(4,-8).forEach((p,i)=> i?ctx.lineTo(p.x,p.y-U*.035):ctx.moveTo(p.x,p.y-U*.035));
-  ctx.stroke(); ctx.restore();
+  ctx.strokeStyle='rgba(232,110,100,.1)';
+  soft(16,()=>line.slice(4,-8).forEach((p,i)=> i?ctx.lineTo(p.x,p.y-U*.035):ctx.moveTo(p.x,p.y-U*.035)));
+  ctx.restore();
 
-  ctx.shadowColor='rgba(0,0,0,.3)'; ctx.shadowBlur=14; ctx.shadowOffsetY=8;
   ctx.drawImage(bandImg, -bandImg.width/2, -(PAD+34-28+BH/2));
   const tip=local[local.length-1];
   ctx.drawImage(pomImg, tip.x-pomImg.width/2, tip.y-pomImg.height/2+U*.06);
@@ -179,15 +177,22 @@ function headFrom(lm){
   const ux=top.x-chin.x, uy=top.y-chin.y, d=Math.hypot(ux,uy)||1;
   return {x:top.x+ux/d*w*.04, y:top.y+uy/d*w*.04, a, s:w/U};
 }
+let failed='';
 function frame(t){
   requestAnimationFrame(frame);
   const W=canvas.width, H=canvas.height;
+  ctx.setTransform(1,0,0,1,0,0);
+  ctx.save(); ctx.translate(W,0); ctx.scale(-1,1); ctx.drawImage(video,0,0,W,H); ctx.restore();
+  try{ hatFrame(t); }
+  catch(e){ failed=e.name+' '+e.message; console.error(e); }
+  if(failed) msg.textContent='오류: '+failed;
+}
+function hatFrame(t){
   if(video.currentTime!==lastVideo){
     lastVideo=video.currentTime;
     const lm=landmarker.detectForVideo(video,t).faceLandmarks[0];
     face=lm?headFrom(lm):null;
   }
-  ctx.save(); ctx.translate(W,0); ctx.scale(-1,1); ctx.drawImage(video,0,0,W,H); ctx.restore();
   if(face){
     lastSeen=t;
     if(!head) head={...face};
